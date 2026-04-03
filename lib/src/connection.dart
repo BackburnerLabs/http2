@@ -209,6 +209,17 @@ abstract class Connection {
     var connectionWindowUpdater =
         IncomingWindowHandler.connection(_frameWriter, _localWindow);
 
+    // Expand the connection-level receive window to 4 MiB.  The stream-level
+    // INITIAL_WINDOW_SIZE above governs per-stream flow control, but HTTP/2
+    // also has a connection-level window (default 65535) that caps the total
+    // bytes in flight across all streams.  For single-stream use cases the
+    // effective window is min(stream, connection), so the connection window
+    // must be enlarged to match.  dataProcessed() both increments our local
+    // accounting and writes a WINDOW_UPDATE(stream=0) frame so the peer learns
+    // of the expanded capacity immediately.
+    connectionWindowUpdater
+        .dataProcessed(4 * 1024 * 1024 - ((1 << 16) - 1));
+
     // Setup queues for outgoing/incoming messages on the connection level.
     _outgoingQueue =
         ConnectionMessageQueueOut(_connectionWindowHandler, _frameWriter);
@@ -249,12 +260,16 @@ abstract class Connection {
           Setting.SETTINGS_MAX_CONCURRENT_STREAMS, concurrentStreamLimit));
     }
 
-    // By default the stream level flow control window is 64 KiB.
-    var streamWindowSize = settings.streamWindowSize;
-    if (streamWindowSize != null) {
-      settingsList
-          .add(Setting(Setting.SETTINGS_INITIAL_WINDOW_SIZE, streamWindowSize));
-    }
+    // Default the stream-level receive window to 4 MiB when the caller does not
+    // specify one.  The HTTP/2 protocol default (65535 bytes) is too small for
+    // high-throughput server-streaming on single-threaded runtimes: the peer
+    // exhausts the window and stalls waiting for WINDOW_UPDATE while the event
+    // loop is occupied by other work.  4 MiB gives ample headroom at any
+    // practical throughput.  Callers that need a different value can still pass
+    // Settings.streamWindowSize explicitly.
+    var streamWindowSize = settings.streamWindowSize ?? (4 * 1024 * 1024);
+    settingsList
+        .add(Setting(Setting.SETTINGS_INITIAL_WINDOW_SIZE, streamWindowSize));
 
     if (settings is ClientSettings) {
       // By default the server is allowed to do server pushes.
